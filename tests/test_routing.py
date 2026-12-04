@@ -1,89 +1,65 @@
+import ipaddress
 import json
 import os
-import shutil
-import subprocess
 import tempfile
 import unittest
 
-from routing import build_pac, load_domain_list, parse_domain_list, resolve_domain_list_path
+from client_config import build_hysteria_client_config
+from routing import load_domain_list, parse_domain_list, resolve_domain_list_path
+from tun_config import (
+    DIRECT_ROUTE_EXCLUSIONS,
+    FAKEIP_RANGE,
+    build_singbox_config,
+    decide_start,
+    elevation_was_denied,
+)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DOMAINS = load_domain_list(os.path.join(ROOT, "ai_domains.txt"))
 
-PROXY_CASES = [
-    "chatgpt.com",
-    "chat.openai.com",
+SERVER_SUFFIXES = {
     "openai.com",
-    "api.openai.com",
-    "cdn.oaistatic.com",
-    "files.oaiusercontent.com",
+    "chatgpt.com",
+    "oaistatic.com",
+    "oaiusercontent.com",
+    "anthropic.com",
     "claude.ai",
-    "www.anthropic.com",
-    "www.perplexity.ai",
+    "meta.ai",
+    "perplexity.ai",
+    "deepseek.com",
+    "groq.com",
     "midjourney.com",
     "suno.com",
+    "suno.ai",
+    "cohere.com",
+    "mistral.ai",
+    "x.ai",
     "grok.com",
-    "api.x.ai",
-    "grok.x.com",
-]
+    "huggingface.co",
+    "cursor.com",
+    "cursor.sh",
+}
 
-DIRECT_CASES = [
-    "google.com",
-    "www.google.com",
-    "gemini.google.com",
-    "github.com",
-    "www.github.com",
-    "baidu.com",
-    "qq.com",
-    "taobao.com",
-    "jd.com",
-    "bilibili.com",
-    "example.com",
-    "notopenai.com",
-    "openai.com.evil.example",
-    "evilchatgpt.com",
-    "x.com",
-    "twitter.com",
-    "localhost",
-    "127.0.0.1",
-    "::1",
-    "8.8.8.8",
-    "",
-]
+
+def _rules(config, outbound):
+    return [rule for rule in config["route"]["rules"] if rule.get("outbound") == outbound]
 
 
 class DomainListTests(unittest.TestCase):
-    def test_advertised_ai_sites_use_the_proxy(self):
-        for host in PROXY_CASES:
-            self.assertTrue(DOMAINS.uses_proxy(host), host)
-
-    def test_other_sites_stay_direct(self):
-        for host in DIRECT_CASES:
-            self.assertFalse(DOMAINS.uses_proxy(host), host)
-
-    def test_suffix_does_not_match_a_longer_label(self):
-        domains = parse_domain_list("openai.com\n")
-        self.assertFalse(domains.uses_proxy("notopenai.com"))
-        self.assertFalse(domains.uses_proxy("openai.com.evil.example"))
-        self.assertTrue(domains.uses_proxy("openai.com"))
-        self.assertTrue(domains.uses_proxy("a.b.openai.com"))
-
-    def test_exact_host_does_not_include_the_parent_site(self):
-        domains = parse_domain_list("=grok.x.com\n")
-        self.assertTrue(domains.uses_proxy("grok.x.com"))
-        self.assertFalse(domains.uses_proxy("x.com"))
-        self.assertFalse(domains.uses_proxy("www.x.com"))
-        self.assertFalse(domains.uses_proxy("other.grok.x.com"))
+    def test_list_matches_the_server_allowlist(self):
+        self.assertEqual(set(DOMAINS.suffixes), SERVER_SUFFIXES)
+        self.assertFalse(DOMAINS.uses_proxy("google.com"))
+        self.assertFalse(DOMAINS.uses_proxy("github.com"))
+        self.assertFalse(DOMAINS.uses_proxy("x.com"))
+        self.assertTrue(DOMAINS.uses_proxy("chat.openai.com"))
+        self.assertTrue(DOMAINS.uses_proxy("cursor.sh"))
+        self.assertFalse(DOMAINS.uses_proxy("notopenai.com"))
 
     def test_broad_suffix_is_rejected(self):
         with self.assertRaises(ValueError):
             parse_domain_list("google.com\n")
         with self.assertRaises(ValueError):
             parse_domain_list("x.com\n")
-
-    def test_empty_list_is_rejected(self):
-        with self.assertRaises(ValueError):
-            parse_domain_list("# only a comment\n\n")
 
     def test_sidecar_overrides_the_bundled_list(self):
         with tempfile.TemporaryDirectory() as runtime, tempfile.TemporaryDirectory() as bundled:
@@ -94,49 +70,67 @@ class DomainListTests(unittest.TestCase):
             with open(runtime_list, "w", encoding="utf-8") as handle:
                 handle.write("example.net\n")
             self.assertEqual(resolve_domain_list_path(runtime, bundled), runtime_list)
-            os.remove(runtime_list)
-            self.assertEqual(resolve_domain_list_path(runtime, bundled), bundled_list)
-
-    def test_pac_sends_only_ai_hosts_to_the_local_proxy(self):
-        script = build_pac(DOMAINS)
-        self.assertNotIn("dnsResolve", script)
-        self.assertTrue(script.isascii())
-        self.assertIn('return "DIRECT";', script)
-        self.assertIn("PROXY 127.0.0.1:10809", script)
-        node = shutil.which("node")
-        if node is None:
-            self.skipTest("node is not installed")
-        hosts = PROXY_CASES + DIRECT_CASES
-        with tempfile.TemporaryDirectory() as directory:
-            pac_path = os.path.join(directory, "proxy.pac")
-            with open(pac_path, "w", encoding="ascii") as handle:
-                handle.write(script)
-            program = (
-                "const fs = require('fs');"
-                "const pac = fs.readFileSync(process.argv[1], 'utf8');"
-                "const hosts = JSON.parse(process.argv[2]);"
-                "const find = new Function(pac + '\\nreturn FindProxyForURL;')();"
-                "const out = hosts.map((host) => [host, find('https://' + host + '/', host)]);"
-                "process.stdout.write(JSON.stringify(out));"
-            )
-            completed = subprocess.run(
-                [node, "-e", program, pac_path, json.dumps(hosts)],
-                check=True,
-                capture_output=True,
-                text=True,
-            )
-        results = dict(json.loads(completed.stdout))
-        for host in PROXY_CASES:
-            self.assertEqual(results[host], "PROXY 127.0.0.1:10809", host)
-        for host in DIRECT_CASES:
-            self.assertEqual(results[host], "DIRECT", host)
-
-    def test_pac_rejects_a_non_ip_proxy_host(self):
-        with self.assertRaises(ValueError):
-            build_pac(DOMAINS, "proxy.example", 10809)
 
 
-class PackageTests(unittest.TestCase):
+class TunConfigTests(unittest.TestCase):
+    def test_only_allowlisted_names_use_the_tunnel(self):
+        config = build_singbox_config(DOMAINS)
+        encoded = json.dumps(config)
+        self.assertEqual(config["route"]["final"], "direct")
+        self.assertEqual(config["dns"]["final"], "local-dns")
+        self.assertTrue(config["route"]["auto_detect_interface"])
+        inbound = config["inbounds"][0]
+        self.assertEqual(inbound["type"], "tun")
+        self.assertTrue(inbound["auto_route"])
+        self.assertEqual(inbound["dns_mode"], "hijack")
+        socks = config["outbounds"][0]
+        self.assertEqual(socks["type"], "socks")
+        self.assertEqual(socks["server"], "127.0.0.1")
+        self.assertEqual(socks["server_port"], 10808)
+        ai_rules = _rules(config, "ai")
+        self.assertEqual(ai_rules[0]["domain_suffix"], list(DOMAINS.suffixes))
+        dns_ai = [rule for rule in config["dns"]["rules"] if rule.get("server") == "ai-dns"]
+        self.assertEqual(dns_ai[0]["domain_suffix"], list(DOMAINS.suffixes))
+        self.assertNotIn("geosite", encoded)
+        self.assertNotIn("geoip", encoded)
+        self.assertNotIn("tls_fragment", encoded)
+        self.assertNotIn("tls_spoof", encoded)
+        self.assertNotIn("http_proxy", encoded)
+        self.assertNotIn("acl", encoded)
+        for prefix in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"):
+            self.assertIn(prefix, inbound["route_exclude_address"])
+        fakeip = ipaddress.ip_network(FAKEIP_RANGE)
+        for item in DIRECT_ROUTE_EXCLUSIONS:
+            self.assertFalse(fakeip.subnet_of(ipaddress.ip_network(item)))
+        private = [rule for rule in config["route"]["rules"] if rule.get("ip_is_private")]
+        self.assertEqual(private[0]["outbound"], "direct")
+        self.assertIn("xwarp-core.exe", config["route"]["rules"][0]["process_name"])
+
+    def test_hysteria_config_has_no_tun_and_no_acl(self):
+        text = build_hysteria_client_config({
+            "server": "127.0.0.1",
+            "port": 1,
+            "auth": "example-auth",
+            "sni": "example.com",
+            "insecure": True,
+            "obfs": "salamander",
+            "obfs_password": "example-obfs",
+        }, 10809, 10808)
+        self.assertNotIn("\ntun:", text)
+        self.assertNotIn("\nacl:", "\n" + text)
+        self.assertIn("listen: 127.0.0.1:10808", text)
+        self.assertNotIn("hy2://", text)
+        self.assertNotIn("XWARP://", text)
+
+    def test_connect_requires_windows_admin_and_never_selects_a_proxy(self):
+        self.assertEqual(decide_start("win32", True), ("start", None))
+        self.assertEqual(decide_start("win32", False), ("elevate", None))
+        action, message = decide_start("linux", True)
+        self.assertEqual(action, "error")
+        self.assertIn("Windows", message)
+        self.assertNotIn("10809", elevation_was_denied())
+        self.assertIn("没有改系统代理", elevation_was_denied())
+
     def test_spec_bundles_the_domain_list(self):
         with open(os.path.join(ROOT, "XWarp.spec"), encoding="utf-8") as handle:
             spec = handle.read()

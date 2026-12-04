@@ -11,6 +11,8 @@ xwarp_client.yaml
 proxy_backup.json
 proxy_backup.lock
 xwarp-core.pid
+xwarp_tun.json
+sing-box.log
 .env
 .env.*
 capture_ui.py

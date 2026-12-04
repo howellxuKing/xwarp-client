@@ -1,10 +1,9 @@
-"""Save and restore the current user's Windows proxy settings.
+"""Clean up an old system-proxy leak and track the TUN processes we started.
 
-The connected session publishes a PAC and turns the manual proxy off. The
-previous ProxyEnable, ProxyServer, ProxyOverride, and AutoConfigURL values are
-kept in a local backup and written back on close. A guard process waits on the
-session lock so a killed UI can still restore them. The backup can contain the
-user's own proxy address; do not log it.
+Connect does not enable a PAC or a manual proxy. If an older build left
+127.0.0.1:10809 or this app's PAC URL behind, startup turns that off. A guard
+waits on the session lock and, if the window is killed, stops only the
+xwarp-core and sing-box processes recorded for that session.
 """
 
 import json
@@ -82,7 +81,15 @@ def read_backup(path):
             data = json.load(handle)
     except (OSError, json.JSONDecodeError):
         return None
-    if not isinstance(data, dict) or not isinstance(data.get("settings"), dict):
+    if not isinstance(data, dict):
+        return None
+    settings = data.get("settings")
+    processes = data.get("processes")
+    if settings is not None and not isinstance(settings, dict):
+        return None
+    if processes is not None and not isinstance(processes, list):
+        return None
+    if not isinstance(settings, dict) and not processes and not data.get("core_pid"):
         return None
     return data
 
@@ -115,18 +122,36 @@ def clear_leaked_local_proxy(store, host, port):
     return True
 
 
+def _stop_recorded(data, kill_core):
+    if kill_core is None:
+        return
+    targets = []
+    if data.get("core_pid"):
+        targets.append((data.get("core_pid"), "xwarp-core.exe"))
+    for item in data.get("processes") or []:
+        if isinstance(item, dict) and item.get("pid"):
+            targets.append((item.get("pid"), item.get("image") or "xwarp-core.exe"))
+    for pid, image in targets:
+        try:
+            kill_core(pid, image)
+        except TypeError:
+            try:
+                kill_core(pid)
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+
 def restore_backup_if_present(backup_path, store, owner_pid, kill_core):
     data = read_backup(backup_path)
     if data is None or not os.path.exists(backup_path):
         return False
     if owner_pid is not None and data.get("owner_pid") != owner_pid:
         return False
-    if kill_core is not None and data.get("core_pid"):
-        try:
-            kill_core(data.get("core_pid"))
-        except Exception:
-            pass
-    restore_settings(store, data["settings"])
+    _stop_recorded(data, kill_core)
+    if isinstance(data.get("settings"), dict) and store is not None:
+        restore_settings(store, data["settings"])
     try:
         os.remove(backup_path)
     except FileNotFoundError:
@@ -305,14 +330,15 @@ class ProxySession:
         self.guard = guard
         self._closed = False
 
-    def close(self, store):
+    def close(self, store=None):
         if self._closed:
             return
         self._closed = True
-        restored = False
+        restored = self.snapshot is None
         try:
-            restore_settings(store, self.snapshot)
-            restored = True
+            if self.snapshot is not None and store is not None:
+                restore_settings(store, self.snapshot)
+                restored = True
         finally:
             if restored:
                 try:
@@ -327,46 +353,19 @@ class ProxySession:
                     self.guard.kill()
 
 
-def begin_session(store, backup_path, lock_path, pac_url, core_pid, spawn_guard=None):
+def begin_process_session(backup_path, lock_path, processes, spawn_guard=None, store=None, kill_recorded=None):
+    """Record the TUN processes this app started. Does not enable a system proxy."""
     lock = ProxySessionLock(lock_path)
     if not lock.acquire(blocking=False):
         raise ProxyInUse()
     try:
         if os.path.exists(backup_path):
-            restore_backup_if_present(backup_path, store, None, None)
-    except Exception:
-        lock.release()
-        raise
-    snapshot = store.read()
-    payload = {
-        "owner_pid": os.getpid(),
-        "core_pid": core_pid,
-        "settings": snapshot,
-    }
-    applied = False
-    try:
-        write_json_atomic(backup_path, payload)
-        applied = True
-        store.apply({
-            "ProxyEnable": 0,
-            "ProxyServer": None,
-            "ProxyOverride": None,
-            "AutoConfigURL": pac_url,
+            restore_backup_if_present(backup_path, store, None, kill_recorded)
+        write_json_atomic(backup_path, {
+            "owner_pid": os.getpid(),
+            "processes": list(processes),
         })
-        store.notify()
     except Exception:
-        rollback_ok = not applied
-        if applied:
-            try:
-                restore_settings(store, snapshot)
-                rollback_ok = True
-            except Exception:
-                rollback_ok = False
-        if rollback_ok:
-            try:
-                os.remove(backup_path)
-            except FileNotFoundError:
-                pass
         lock.release()
         raise
     guard = None
@@ -375,7 +374,7 @@ def begin_session(store, backup_path, lock_path, pac_url, core_pid, spawn_guard=
             guard = spawn_guard(os.getpid(), os.path.abspath(backup_path))
         except OSError:
             guard = None
-    return ProxySession(snapshot, backup_path, lock, guard)
+    return ProxySession(None, backup_path, lock, guard)
 
 
 def _kill_recorded_pid(pid_path, kill_core):
@@ -417,7 +416,7 @@ def startup_housekeeping(store, backup_path, lock_path, kill_core, host, port, p
 
 
 def guard_command(owner_pid, backup_path):
-    args = ["--restore-proxy-on-exit", str(int(owner_pid)), os.path.abspath(backup_path)]
+    args = ["--release-tun-on-exit", str(int(owner_pid)), os.path.abspath(backup_path)]
     if getattr(sys, "frozen", False):
         return [sys.executable, *args]
     main_py = os.path.join(os.path.dirname(os.path.abspath(__file__)), "main.py")
@@ -446,8 +445,11 @@ def run_restore_guard(owner_pid, backup_path):
     try:
         from core_launch import kill_pid_if_core, terminate_pid, windows_image_path
 
-        def kill_core(pid):
-            kill_pid_if_core(pid, windows_image_path, terminate_pid)
+        def kill_core(pid, image=None):
+            from constants import CORE_IMAGE_NAME
+            kill_pid_if_core(
+                pid, windows_image_path, terminate_pid, image or CORE_IMAGE_NAME
+            )
 
         restore_backup_if_present(backup_path, RegistryProxyStore(), int(owner_pid), kill_core)
     finally:

@@ -1,8 +1,9 @@
 """Hysteria 2 client config for the local core.
 
-The official Hysteria 2 client does not implement ACL. Upstream has said it
-will not add client-side routing, and an unknown ``acl`` field can stop the
-core from starting. AI-only routing is done by the Windows PAC instead.
+The official Hysteria 2 client does not implement ACL, and its TUN can only
+include or exclude IP ranges. This file is only the tunnel. Domain split is
+done by the separate TUN frontend, which sends allowlisted names to the
+SOCKS port below and leaves every other flow on the physical NIC.
 """
 
 

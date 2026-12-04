@@ -1,11 +1,8 @@
-"""Decide which hosts use the local proxy, and render the Windows PAC script."""
+"""Load the AI domain list shared with the server allowlist."""
 
 import ipaddress
-import json
 import os
 import re
-
-from constants import LOCAL_HTTP_PORT, LOCAL_PROXY_HOST
 
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _DOMAIN_RE = re.compile(rf"^(?:{_LABEL}\.)+[a-z]{{2,63}}$")
@@ -50,29 +47,6 @@ FORBIDDEN_SUFFIXES = frozenset({
     "tencent.com",
     "microsoftonline.com",
 })
-
-_PAC_TEMPLATE = """function FindProxyForURL(url, host) {
-  host = String(host || "").toLowerCase().replace(/\\.+$/, "");
-  if (!host || host === "localhost" || host === "127.0.0.1" || host === "::1") return "DIRECT";
-  if (host.indexOf(":") >= 0 || host.indexOf(".") < 0) return "DIRECT";
-  if (/^(?:\\d{1,3}\\.){3}\\d{1,3}$/.test(host)) return "DIRECT";
-  var exact = __EXACT__;
-  var suffixes = __SUFFIXES__;
-  var i;
-  for (i = 0; i < exact.length; i++) {
-    if (host === exact[i]) return "__PROXY__";
-  }
-  for (i = 0; i < suffixes.length; i++) {
-    var suffix = suffixes[i];
-    if (host === suffix) return "__PROXY__";
-    if (host.length > suffix.length + 1 &&
-        host.substring(host.length - suffix.length - 1) === "." + suffix) {
-      return "__PROXY__";
-    }
-  }
-  return "DIRECT";
-}
-"""
 
 
 class DomainList:
@@ -153,24 +127,3 @@ def resolve_domain_list_path(runtime_dir, resource_dir):
     if os.path.isfile(sidecar):
         return sidecar
     return os.path.join(resource_dir, "ai_domains.txt")
-
-
-def build_pac(domains, proxy_host=LOCAL_PROXY_HOST, proxy_port=LOCAL_HTTP_PORT):
-    if isinstance(proxy_port, bool) or not isinstance(proxy_port, int):
-        raise ValueError("proxy port")
-    if not 1 <= proxy_port <= 65535:
-        raise ValueError("proxy port")
-    try:
-        ipaddress.IPv4Address(proxy_host)
-    except ipaddress.AddressValueError as exc:
-        raise ValueError("proxy host must be an IPv4 address") from exc
-    proxy = f"PROXY {proxy_host}:{proxy_port}"
-    script = (
-        _PAC_TEMPLATE
-        .replace("__EXACT__", json.dumps(list(domains.exact), ensure_ascii=True))
-        .replace("__SUFFIXES__", json.dumps(list(domains.suffixes), ensure_ascii=True))
-        .replace("__PROXY__", proxy)
-    )
-    if "dnsResolve" in script or "DIRECT" not in script or proxy not in script:
-        raise ValueError("generated PAC is incomplete")
-    return script

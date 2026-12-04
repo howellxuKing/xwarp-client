@@ -69,15 +69,15 @@ def remove_pid_file(path):
         pass
 
 
-def kill_pid_if_core(pid, image_name_of, terminate_pid):
-    """Terminate pid only when its image is the core this app ships."""
+def kill_pid_if_core(pid, image_name_of, terminate_pid, expected_name=CORE_IMAGE_NAME):
+    """Terminate pid only when its image is one this app started."""
     if not pid or int(pid) == os.getpid():
         return False
     try:
         image = image_name_of(int(pid))
     except Exception:
         return False
-    if image_basename(image) != CORE_IMAGE_NAME:
+    if image_basename(image) != str(expected_name).lower():
         return False
     terminate_pid(int(pid))
     return True
@@ -132,6 +132,122 @@ def terminate_pid(pid):
             kernel32.CloseHandle(handle)
         return
     os.kill(int(pid), 15)
+
+
+def wait_until_ready(process, probes, timeout=5.0, sleep=None, clock=None):
+    """Return True only while the process is alive and every probe succeeds."""
+    sleep = sleep or time.sleep
+    clock = clock or time.monotonic
+    deadline = clock() + timeout
+    while True:
+        if process.poll() is not None:
+            return False
+        try:
+            ready = all(probe() for probe in probes)
+        except Exception:
+            ready = False
+        if ready:
+            return True
+        if clock() >= deadline:
+            return False
+        sleep(0.05)
+
+
+class KillOnCloseJob:
+    """On Windows, kill assigned child processes when this process exits."""
+
+    def __init__(self):
+        self._handle = None
+        if os.name == "nt":
+            self._handle = _create_kill_on_close_job()
+
+    def add(self, pid):
+        if not self._handle or not pid:
+            return False
+        return _assign_pid_to_job(self._handle, int(pid))
+
+    def close(self):
+        handle = self._handle
+        self._handle = None
+        if not handle:
+            return
+        import ctypes
+        ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle(handle)
+
+
+def _create_kill_on_close_job():
+    import ctypes
+    from ctypes import wintypes
+
+    class BasicLimit(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_int64),
+            ("PerJobUserTimeLimit", ctypes.c_int64),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class IoCounters(ctypes.Structure):
+        _fields_ = [
+            ("ReadOperationCount", ctypes.c_uint64),
+            ("WriteOperationCount", ctypes.c_uint64),
+            ("OtherOperationCount", ctypes.c_uint64),
+            ("ReadTransferCount", ctypes.c_uint64),
+            ("WriteTransferCount", ctypes.c_uint64),
+            ("OtherTransferCount", ctypes.c_uint64),
+        ]
+
+    class ExtendedLimit(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", BasicLimit),
+            ("IoInfo", IoCounters),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.SetInformationJobObject.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD
+    ]
+    kernel32.SetInformationJobObject.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    job = kernel32.CreateJobObjectW(None, None)
+    if not job:
+        return None
+    info = ExtendedLimit()
+    info.BasicLimitInformation.LimitFlags = 0x2000
+    if not kernel32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+        kernel32.CloseHandle(job)
+        return None
+    return job
+
+
+def _assign_pid_to_job(job, pid):
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    process = kernel32.OpenProcess(0x0100 | 0x0001, False, pid)
+    if not process:
+        return False
+    try:
+        return bool(kernel32.AssignProcessToJobObject(job, process))
+    finally:
+        kernel32.CloseHandle(process)
 
 
 def stop_process(process, timeout=2):
