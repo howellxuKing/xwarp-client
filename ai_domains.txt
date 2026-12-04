@@ -1,0 +1,35 @@
+# 开启专线后，只有这里的域名走本地代理，其他网站直连。
+# 普通一行匹配该域名本身和全部子域名。
+# 以 = 开头只匹配这一个主机，用来写公共域名下的单个产品主机。
+# 这份列表是客户端分流的依据，改动时请与服务端允许的 AI 域名一起维护。
+# 不要把 google.com、github.com、x.com 这类大站写成后缀。
+
+# OpenAI / ChatGPT
+openai.com
+chatgpt.com
+oaistatic.com
+oaiusercontent.com
+sora.com
+
+# Anthropic / Claude
+anthropic.com
+claude.ai
+claude.com
+claudeusercontent.com
+
+# Perplexity
+perplexity.ai
+perplexity.com
+pplx.ai
+
+# Midjourney
+midjourney.com
+
+# Suno
+suno.com
+suno.ai
+
+# xAI / Grok
+grok.com
+x.ai
+=grok.x.com

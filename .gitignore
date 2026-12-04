@@ -8,6 +8,9 @@ venv/
 *.zip
 config.json
 xwarp_client.yaml
+proxy_backup.json
+proxy_backup.lock
+xwarp-core.pid
 .env
 .env.*
 capture_ui.py
