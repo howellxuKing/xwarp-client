@@ -1,0 +1,25 @@
+# 走 Hysteria 隧道的 AI 域名，需与服务端允许列表保持一致。
+# 普通一行匹配该域名本身和全部子域名。
+# 以 = 开头只匹配一个主机。
+# 不要写入 google.com、x.com 这类大站后缀。
+
+openai.com
+chatgpt.com
+oaistatic.com
+oaiusercontent.com
+anthropic.com
+claude.ai
+meta.ai
+perplexity.ai
+deepseek.com
+groq.com
+midjourney.com
+suno.com
+suno.ai
+cohere.com
+mistral.ai
+x.ai
+grok.com
+huggingface.co
+cursor.com
+cursor.sh

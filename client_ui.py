@@ -66,7 +66,7 @@ class ClientUI:
                       padx=(0 if column == 0 else 4, 0 if column == 2 else 4),
                       pady=(0 if index < 3 else 7, 0))
             self.label(chip, name, 11, "#bec7d7", height=31).pack()
-        self.label(services, "可访问的服务以节点白名单为准", 10, self.MUTED).pack(anchor="w", pady=(8, 0))
+        self.label(services, "TUN 仅接 AI 网站，其他流量直连。需要管理员权限。", 10, self.MUTED).pack(anchor="w", pady=(8, 0))
 
         footer = ctk.CTkFrame(shell, fg_color="transparent")
         footer.pack(fill="x", pady=(10, 0))
@@ -196,7 +196,7 @@ class ClientUI:
         self.status_badge.configure(text="● 专线已开启" if active else "● 尚未连接",
                                     text_color=self.GREEN if active else self.MUTED)
         self.connection_hint.configure(text="AI 专线已开启" if active else "你的 AI 专线已就绪")
-        self.node_info_label.configure(text="系统代理已开启 · 通过节点访问 AI" if active
+        self.node_info_label.configure(text="TUN 已开启 · AI 走专线，其他直连" if active
                                        else "节点已配置 · 等待开启")
         self.toggle_btn.configure(text="关闭 AI 专线" if active else "开启 AI 专线",
                                   fg_color="#243a38" if active else self.ACCENT,
